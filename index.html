@@ -518,6 +518,9 @@
       const SESSION_START_BEEP_DURATION_SECONDS = 0.9;
       const SESSION_START_BEEP_GAIN = 0.24;
       let audioContext = null;
+      let audioContextResumePromise = null;
+      let scheduledAudioCueOscillators = new Set();
+      let scheduledAudioCueGeneration = 0;
       let playedStartupCueSeconds = new Set();
       let countdownDeadline = null;
       let phase = "idle";
@@ -546,6 +549,22 @@
       let tabataCountdownDeadline = null;
       let pointerStart = null;
 
+      const SCHEDULED_AUDIO_CUES = {
+        intervalRound: [
+          { frequency: 659.25, offsetSeconds: 0, durationSeconds: 0.18, peakGain: 0.2 }
+        ],
+        tabataWorkToRest: [
+          { frequency: 523.25, offsetSeconds: 0, durationSeconds: 0.18, peakGain: 0.2 }
+        ],
+        tabataRestToWork: [
+          { frequency: 880, offsetSeconds: 0, durationSeconds: 0.18, peakGain: 0.2 }
+        ],
+        sessionComplete: [
+          { frequency: 659.25, offsetSeconds: 0, durationSeconds: 0.16, peakGain: 0.2 },
+          { frequency: 1046.5, offsetSeconds: 0.2, durationSeconds: 0.28, peakGain: 0.22 }
+        ]
+      };
+
       function currentTimerIsActive() {
         if (currentMode === "stopwatch") return phase !== "idle";
         if (currentMode === "interval") {
@@ -567,6 +586,7 @@
       function switchMode(mode) {
         if (mode === currentMode || currentTimerIsActive()) return;
 
+        cancelScheduledAudioCues();
         currentMode = mode;
         timerPage.dataset.mode = mode;
         settingsOpenButton.hidden = mode === "stopwatch";
@@ -792,7 +812,7 @@
         const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
         if (typeof AudioContextConstructor !== "function") {
           console.warn("Web Audio API is not supported; startup sounds are unavailable.");
-          return;
+          return Promise.resolve(false);
         }
 
         if (audioContext === null) {
@@ -800,15 +820,91 @@
             audioContext = new AudioContextConstructor();
           } catch (error) {
             console.warn("Unable to initialize audio context:", error);
-            return;
+            return Promise.resolve(false);
           }
         }
 
-        if (audioContext.state === "suspended") {
-          void audioContext.resume().catch(error => {
-            console.warn("Unable to resume audio context:", error);
-          });
+        if (audioContext.state === "running") return Promise.resolve(true);
+        if (audioContext.state !== "suspended") return Promise.resolve(false);
+
+        if (audioContextResumePromise === null) {
+          audioContextResumePromise = audioContext.resume()
+            .then(() => audioContext.state === "running")
+            .catch(error => {
+              console.warn("Unable to resume audio context:", error);
+              return false;
+            })
+            .finally(() => {
+              audioContextResumePromise = null;
+            });
         }
+        return audioContextResumePromise;
+      }
+
+      function cancelScheduledAudioCues() {
+        scheduledAudioCueGeneration += 1;
+        for (const oscillator of scheduledAudioCueOscillators) {
+          oscillator.onended = null;
+          try {
+            oscillator.stop();
+          } catch (error) {
+            console.warn("Unable to cancel scheduled timer cue:", error);
+          }
+        }
+        scheduledAudioCueOscillators.clear();
+      }
+
+      function scheduleAudioCueTimeline(events, isStillCurrent) {
+        cancelScheduledAudioCues();
+        const generation = scheduledAudioCueGeneration;
+        if (events.length === 0 || audioContext === null) return;
+
+        void initializeAudioContext().then(isRunning => {
+          if (
+            !isRunning
+            || generation !== scheduledAudioCueGeneration
+            || !isStillCurrent()
+          ) {
+            return;
+          }
+
+          const wallClockNow = Date.now();
+          const audioClockNow = audioContext.currentTime;
+          for (const event of [...events].sort((a, b) => a.deadline - b.deadline)) {
+            const notes = SCHEDULED_AUDIO_CUES[event.type];
+            if (!Number.isFinite(event.deadline) || notes === undefined) {
+              console.error("Unable to schedule timer cue with invalid event data:", event);
+              continue;
+            }
+            const eventStartTime = audioClockNow
+              + Math.max(0, event.deadline - wallClockNow) / 1000;
+            for (const note of notes) {
+              const startTime = eventStartTime + note.offsetSeconds;
+              let oscillator = null;
+              try {
+                oscillator = audioContext.createOscillator();
+                const gain = audioContext.createGain();
+                oscillator.type = "sine";
+                oscillator.frequency.setValueAtTime(note.frequency, startTime);
+                gain.gain.setValueAtTime(0.0001, startTime);
+                gain.gain.linearRampToValueAtTime(note.peakGain, startTime + 0.01);
+                gain.gain.exponentialRampToValueAtTime(
+                  0.0001,
+                  startTime + note.durationSeconds
+                );
+                oscillator.connect(gain);
+                gain.connect(audioContext.destination);
+                oscillator.onended = () => scheduledAudioCueOscillators.delete(oscillator);
+                scheduledAudioCueOscillators.add(oscillator);
+                oscillator.start(startTime);
+                oscillator.stop(startTime + note.durationSeconds);
+              } catch (error) {
+                if (oscillator !== null) scheduledAudioCueOscillators.delete(oscillator);
+                console.warn("Unable to schedule timer cue:", error);
+              }
+            }
+          }
+        });
       }
 
       function playBeep(frequency, durationSeconds, peakGain = 0.2) {
@@ -855,6 +951,49 @@
           SESSION_START_BEEP_DURATION_SECONDS,
           SESSION_START_BEEP_GAIN
         );
+      }
+
+      function scheduleIntervalCues(firstBoundaryDeadline, firstRound) {
+        const events = [];
+        for (let round = firstRound; round <= intervalSessionTotalRounds; round += 1) {
+          events.push({
+            type: round === intervalSessionTotalRounds ? "sessionComplete" : "intervalRound",
+            deadline: firstBoundaryDeadline
+              + (round - firstRound) * intervalSessionDurationSeconds * 1000
+          });
+        }
+        scheduleAudioCueTimeline(events, () => (
+          currentMode === "interval"
+          && (intervalPhase === "countdown" || intervalPhase === "running")
+        ));
+      }
+
+      function scheduleTabataCues(currentPhase, firstBoundaryDeadline, currentRound) {
+        const events = [];
+        let phaseAtBoundary = currentPhase;
+        let roundAtBoundary = currentRound;
+        let boundaryDeadline = firstBoundaryDeadline;
+
+        while (roundAtBoundary <= tabataSessionTotalRounds) {
+          if (phaseAtBoundary === "work") {
+            events.push({ type: "tabataWorkToRest", deadline: boundaryDeadline });
+            boundaryDeadline += tabataSessionRestDurationSeconds * 1000;
+            phaseAtBoundary = "rest";
+          } else if (roundAtBoundary === tabataSessionTotalRounds) {
+            events.push({ type: "sessionComplete", deadline: boundaryDeadline });
+            break;
+          } else {
+            events.push({ type: "tabataRestToWork", deadline: boundaryDeadline });
+            boundaryDeadline += tabataSessionWorkDurationSeconds * 1000;
+            phaseAtBoundary = "work";
+            roundAtBoundary += 1;
+          }
+        }
+
+        scheduleAudioCueTimeline(events, () => (
+          currentMode === "tabata"
+          && ["countdown", "work", "rest"].includes(tabataPhase)
+        ));
       }
 
       function updateInterval(now) {
@@ -1122,11 +1261,16 @@
           resetStartupCueProgress();
           intervalCountdownDeadline = Date.now() + STARTUP_COUNTDOWN_SECONDS * 1000;
           intervalPhase = "countdown";
+          scheduleIntervalCues(
+            intervalCountdownDeadline + intervalSessionDurationSeconds * 1000,
+            1
+          );
           return;
         }
         intervalCountdownDeadline = null;
         intervalDeadline = Date.now() + intervalRemainingMilliseconds;
         intervalPhase = "running";
+        scheduleIntervalCues(intervalDeadline, intervalCurrentRound);
       }
 
       function startTabata() {
@@ -1135,6 +1279,7 @@
           tabataPhase = tabataPausedPhase;
           tabataDeadline = Date.now() + tabataRemainingMilliseconds;
           tabataPausedPhase = null;
+          scheduleTabataCues(tabataPhase, tabataDeadline, tabataCurrentRound);
           return;
         }
 
@@ -1147,6 +1292,11 @@
         resetStartupCueProgress();
         tabataCountdownDeadline = Date.now() + STARTUP_COUNTDOWN_SECONDS * 1000;
         tabataPhase = "countdown";
+        scheduleTabataCues(
+          "work",
+          tabataCountdownDeadline + tabataSessionWorkDurationSeconds * 1000,
+          1
+        );
       }
 
       function start() {
@@ -1213,6 +1363,7 @@
       }
 
       function stop() {
+        cancelScheduledAudioCues();
         if (currentMode === "stopwatch") stopStopwatch();
         else if (currentMode === "interval") stopInterval();
         else stopTabata();
@@ -1252,6 +1403,7 @@
       }
 
       function reset() {
+        cancelScheduledAudioCues();
         resetStartupCueProgress();
         if (currentMode === "stopwatch") resetStopwatch();
         else if (currentMode === "interval") resetInterval();
