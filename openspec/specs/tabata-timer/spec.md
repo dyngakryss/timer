@@ -92,3 +92,10 @@ The Tabata timer SHALL play one short beep when each of 3, 2, and 1 seconds rema
 #### Scenario: Hear the Tabata start cue
 - **WHEN** the startup countdown completes and the first work period begins
 - **THEN** one 0.9-second beep plays at a slightly lower pitch and slightly louder than the short countdown beeps
+
+### Requirement: Show the team logo as a Tabata timer watermark
+The Tabata timer interface SHALL display the Spånga handball logo as a subtle background watermark while keeping the timer readout, round status, and controls clearly legible and usable.
+
+#### Scenario: View the Tabata timer
+- **WHEN** the Tabata timer is displayed before, during, or after a session, including its startup countdown
+- **THEN** the logo appears behind the timer interface without obscuring its readout, round status, or controls

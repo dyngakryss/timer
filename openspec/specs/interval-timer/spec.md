@@ -92,3 +92,10 @@ The interval timer SHALL play one short beep when each of 3, 2, and 1 seconds re
 #### Scenario: Hear the interval start cue
 - **WHEN** the startup countdown completes and round 1 begins
 - **THEN** one 0.9-second beep plays at a slightly lower pitch and slightly louder than the short countdown beeps
+
+### Requirement: Show the team logo as an interval timer watermark
+The interval timer interface SHALL display the Spånga handball logo as a subtle background watermark while keeping the timer readout, round status, and controls clearly legible and usable.
+
+#### Scenario: View the interval timer
+- **WHEN** the interval timer is displayed before, during, or after a session, including its startup countdown
+- **THEN** the logo appears behind the timer interface without obscuring its readout, round status, or controls
