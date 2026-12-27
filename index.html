@@ -67,10 +67,6 @@
         margin: 0 auto 1rem;
       }
 
-      #timer-page[data-mode="stopwatch"] #mode-tabs {
-        margin-bottom: 0;
-      }
-
       .mode-tab {
         min-width: 0;
         flex: 1;
@@ -433,7 +429,7 @@
         <div>
           <h1 id="mode-title" class="visually-hidden">Stopwatch</h1>
         </div>
-        <button id="settings-open" class="settings-button" type="button" aria-label="Settings" aria-haspopup="dialog" hidden>
+        <button id="settings-open" class="settings-button" type="button" aria-label="Settings" aria-haspopup="dialog">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path fill="currentColor" d="M10 2h4l.5 3a7.5 7.5 0 0 1 1.8 1l2.8-1 2 3.5-2.4 2a7.5 7.5 0 0 1 0 3l2.4 2-2 3.5-2.8-1a7.5 7.5 0 0 1-1.8 1L14 22h-4l-.5-3a7.5 7.5 0 0 1-1.8-1l-2.8 1-2-3.5 2.4-2a7.5 7.5 0 0 1 0-3l-2.4-2 2-3.5 2.8 1a7.5 7.5 0 0 1 1.8-1L10 2Z"/>
             <circle cx="12" cy="12" r="3.25" fill="#1f2937"/>
@@ -459,6 +455,10 @@
     <dialog id="settings-dialog" aria-labelledby="settings-title">
       <form id="settings-form" novalidate>
         <h2 id="settings-title">Interval settings</h2>
+        <div id="stopwatch-settings" hidden>
+          <label for="stopwatch-time-cap">Time cap (mm:ss)</label>
+          <input id="stopwatch-time-cap" name="stopwatch-time-cap" type="text" inputmode="text" placeholder="00:00" autocomplete="off" spellcheck="false" aria-describedby="settings-error">
+        </div>
         <div id="interval-settings" hidden>
           <label for="interval-duration">Round duration (mm:ss)</label>
           <input id="interval-duration" name="interval-duration" type="text" inputmode="text" placeholder="01:30" autocomplete="off" spellcheck="false" aria-describedby="settings-error">
@@ -495,6 +495,8 @@
       const roundStatus = document.querySelector("#round-status");
       const settingsDialog = document.querySelector("#settings-dialog");
       const settingsForm = document.querySelector("#settings-form");
+      const stopwatchSettings = document.querySelector("#stopwatch-settings");
+      const stopwatchTimeCapInput = document.querySelector("#stopwatch-time-cap");
       const intervalSettings = document.querySelector("#interval-settings");
       const intervalDurationInput = document.querySelector("#interval-duration");
       const intervalRoundsInput = document.querySelector("#interval-rounds");
@@ -525,7 +527,10 @@
       let countdownDeadline = null;
       let phase = "idle";
       let hasStarted = false;
+      let stopwatchTimeCapReached = false;
       let currentMode = "stopwatch";
+      let stopwatchTimeCapSeconds = 0;
+      let stopwatchAttemptTimeCapSeconds = 0;
       let intervalDurationSeconds = 60;
       let intervalTotalRounds = 4;
       let intervalSessionDurationSeconds = 60;
@@ -589,7 +594,6 @@
         cancelScheduledAudioCues();
         currentMode = mode;
         timerPage.dataset.mode = mode;
-        settingsOpenButton.hidden = mode === "stopwatch";
         const modeName = { stopwatch: "Stopwatch", interval: "Intervals", tabata: "Tabata" }[mode];
         modeTitle.textContent = modeName;
         document.title = modeName;
@@ -653,24 +657,40 @@
       });
 
       function openSettings() {
+        stopwatchTimeCapInput.value = formatTime(stopwatchTimeCapSeconds);
         intervalDurationInput.value = formatTime(intervalDurationSeconds);
         intervalRoundsInput.value = String(intervalTotalRounds);
         tabataWorkDurationInput.value = formatTime(tabataWorkDurationSeconds);
         tabataRestDurationInput.value = formatTime(tabataRestDurationSeconds);
         tabataRoundsInput.value = String(tabataTotalRounds);
+        const isStopwatch = currentMode === "stopwatch";
         const isInterval = currentMode === "interval";
         document.querySelector("#settings-title").textContent =
-          isInterval ? "Interval settings" : "Tabata settings";
+          isStopwatch ? "Stopwatch settings" : isInterval ? "Interval settings" : "Tabata settings";
+        stopwatchSettings.hidden = !isStopwatch;
         intervalSettings.hidden = !isInterval;
         tabataSettings.hidden = currentMode !== "tabata";
         settingsError.textContent = "";
         settingsDialog.showModal();
-        (isInterval ? intervalDurationInput : tabataWorkDurationInput).focus();
+        (isStopwatch
+          ? stopwatchTimeCapInput
+          : isInterval
+            ? intervalDurationInput
+            : tabataWorkDurationInput).focus();
       }
 
       function applySettings(event) {
         event.preventDefault();
-        if (currentMode === "interval") {
+        if (currentMode === "stopwatch") {
+          const timeCap = parseTimeCap(stopwatchTimeCapInput.value);
+          if (timeCap === null) {
+            settingsError.textContent =
+              "Enter a valid time cap as minutes:seconds (for example, 5:00), or 0:00 to disable it.";
+            stopwatchTimeCapInput.focus();
+            return;
+          }
+          stopwatchTimeCapSeconds = timeCap;
+        } else if (currentMode === "interval") {
           const durationValue = intervalDurationInput.value.trim();
           const roundsValue = intervalRoundsInput.value.trim();
           const durationMatch = /^(\d+):(\d{2})$/.exec(durationValue);
@@ -763,10 +783,26 @@
         }
 
         renderStartupCountdownOverlay(null);
-        const elapsed = elapsedMilliseconds
+        let elapsed = elapsedMilliseconds
           + (phase === "running" && startedAt !== null ? Date.now() - startedAt : 0);
+        const timeCapMilliseconds = stopwatchAttemptTimeCapSeconds * 1000;
+        if (
+          phase === "running"
+          && timeCapMilliseconds > 0
+          && elapsed >= timeCapMilliseconds
+        ) {
+          elapsedMilliseconds = timeCapMilliseconds;
+          elapsed = timeCapMilliseconds;
+          startedAt = null;
+          phase = "idle";
+          stopwatchTimeCapReached = true;
+          updateControls();
+        }
         display.textContent = formatTime(Math.floor(elapsed / 1000));
-        display.setAttribute("aria-label", "Elapsed time");
+        display.setAttribute(
+          "aria-label",
+          stopwatchTimeCapReached ? "Time cap reached" : "Elapsed time"
+        );
         roundStatus.hidden = true;
       }
 
@@ -803,6 +839,20 @@
           && seconds <= 59
           && Number.isSafeInteger(duration)
           && duration > 0
+          && Number.isSafeInteger(duration * 1000)
+          ? duration
+          : null;
+      }
+
+      function parseTimeCap(value) {
+        const match = /^(\d+):(\d{2})$/.exec(value.trim());
+        if (match === null) return null;
+        const minutes = Number(match[1]);
+        const seconds = Number(match[2]);
+        const duration = minutes * 60 + seconds;
+        return Number.isSafeInteger(minutes)
+          && seconds <= 59
+          && Number.isSafeInteger(duration)
           && Number.isSafeInteger(duration * 1000)
           ? duration
           : null;
@@ -950,6 +1000,20 @@
           SESSION_START_BEEP_FREQUENCY,
           SESSION_START_BEEP_DURATION_SECONDS,
           SESSION_START_BEEP_GAIN
+        );
+      }
+
+      function scheduleStopwatchCapCue(deadline) {
+        if (stopwatchAttemptTimeCapSeconds === 0) {
+          cancelScheduledAudioCues();
+          return;
+        }
+
+        scheduleAudioCueTimeline(
+          [{ type: "sessionComplete", deadline }],
+          () => currentMode === "stopwatch"
+            && (phase === "countdown" || phase === "running")
+            && !stopwatchTimeCapReached
         );
       }
 
@@ -1154,7 +1218,8 @@
 
       function updateControls() {
         const active = timerIsRunning();
-        startButton.disabled = active;
+        const stopwatchComplete = currentMode === "stopwatch" && stopwatchTimeCapReached;
+        startButton.disabled = active || stopwatchComplete;
         stopButton.disabled = !active;
       }
 
@@ -1237,16 +1302,25 @@
       }
 
       function startStopwatch() {
-        if (phase !== "idle") return;
+        if (phase !== "idle" || stopwatchTimeCapReached) return;
 
         if (!hasStarted && elapsedMilliseconds === 0) {
+          stopwatchAttemptTimeCapSeconds = stopwatchTimeCapSeconds;
           resetStartupCueProgress();
           phase = "countdown";
           countdownDeadline = Date.now() + STARTUP_COUNTDOWN_SECONDS * 1000;
+          scheduleStopwatchCapCue(
+            countdownDeadline + stopwatchAttemptTimeCapSeconds * 1000
+          );
         } else {
           phase = "running";
           hasStarted = true;
           startedAt = Date.now();
+          scheduleStopwatchCapCue(
+            Date.now()
+              + stopwatchAttemptTimeCapSeconds * 1000
+              - elapsedMilliseconds
+          );
         }
       }
 
@@ -1313,7 +1387,14 @@
         if (phase === "idle") return;
         if (phase === "countdown") resetStartupCueProgress();
         if (phase === "running" && startedAt !== null) {
-          elapsedMilliseconds += Date.now() - startedAt;
+          const elapsed = elapsedMilliseconds + Date.now() - startedAt;
+          const timeCapMilliseconds = stopwatchAttemptTimeCapSeconds * 1000;
+          if (timeCapMilliseconds > 0 && elapsed >= timeCapMilliseconds) {
+            elapsedMilliseconds = timeCapMilliseconds;
+            stopwatchTimeCapReached = true;
+          } else {
+            elapsedMilliseconds = elapsed;
+          }
         }
         startedAt = null;
         countdownDeadline = null;
@@ -1363,10 +1444,14 @@
       }
 
       function stop() {
-        cancelScheduledAudioCues();
-        if (currentMode === "stopwatch") stopStopwatch();
-        else if (currentMode === "interval") stopInterval();
-        else stopTabata();
+        if (currentMode === "stopwatch") {
+          stopStopwatch();
+          if (!stopwatchTimeCapReached) cancelScheduledAudioCues();
+        } else {
+          cancelScheduledAudioCues();
+          if (currentMode === "interval") stopInterval();
+          else stopTabata();
+        }
         if (!timerIsRunning()) stopRefresh();
         render();
         updateControls();
@@ -1378,6 +1463,7 @@
         countdownDeadline = null;
         phase = "idle";
         hasStarted = false;
+        stopwatchTimeCapReached = false;
       }
 
       function resetInterval() {
